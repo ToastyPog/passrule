@@ -1,0 +1,12 @@
+{
+  "name": "passrule-api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:local": "wrangler d1 execute passrule --local --file=schema.sql",
+    "db:remote": "wrangler d1 execute passrule --remote --file=schema.sql",
+    "test": "node test/smoke.mjs"
+  }
+}
