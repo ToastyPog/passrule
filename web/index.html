@@ -276,25 +276,64 @@ function genDay(n){var r=rng(Math.floor(Date.now()/864e5)-n+777),pick=function(a
   out.push({n:nm,l:pw.length,ms:Math.floor(60000+r()*380000),p:pw,k:Math.floor(r()*r()*60),me:false})}
  return out.sort(function(a,b){return a.l-b.l||a.ms-b.ms})}
 function dayLabel(n){return n===0?"Today":n===1?"Yesterday":new Date(Date.now()-n*864e5).toLocaleDateString("en",{month:"short",day:"numeric",timeZone:"UTC"})}
-function board(day,page){var d=load(),locked=d.day!==today();
- if(day!==undefined){lbDay=day;lbPage=0}if(page!==undefined)lbPage=page;if(lbDay<0)lbDay=locked?1:0;
- var h="";for(var q=0;q<7;q++)h+='<button class="tab'+(q===lbDay?" on":"")+'" data-d="'+q+'">'+dayLabel(q)+(q===0&&locked?" 🔒":"")+"</button>";$("dayChips").innerHTML=h;
- var lk=lbDay===0&&locked;$("lbLock").hidden=!lk;$("lbOpen").hidden=lk;
+var API="https://passrule-api.xarxgamer10.workers.dev",srvDay=null,runId=null,srvWin=null;
+function today(){return srvDay||new Date().toISOString().slice(0,10)}
+function pid(){var k="passrule-player",v=null;try{v=localStorage.getItem(k)}catch(e){}
+ if(!v||!/^[0-9a-f-]{36}$/i.test(v)){v=(window.crypto&&crypto.randomUUID)?crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,function(c){var r=Math.random()*16|0;return(c==="x"?r:(r&3|8)).toString(16)});try{localStorage.setItem(k,v)}catch(e){}}return v}
+function api(path,body){var o={headers:{"X-Player":pid()}};if(body){o.method="POST";o.headers["Content-Type"]="application/json";o.body=JSON.stringify(body)}
+ return fetch(API+path,o).then(function(r){return r.json().then(function(j){return{status:r.status,body:j}})}).catch(function(){return{status:0,body:{}}})}
+function syncMe(){return api("/api/me").then(function(r){if(r.status!==200)return;var m=r.body,d=load();srvDay=m.day;runId=m.run||null;
+ if(m.status==="none"){if(d.day===m.day)save({});return}
+ if(d.day!==m.day)d={day:m.day};
+ d.result=m.status==="active"?"playing":(m.status==="won"&&m.name?"posted":m.status);
+ if(m.status==="lost"){if(m.failStage!=null)d.rule=m.failStage;if(!d.reason)d.reason="Time ran out on stage "+((m.failStage||0)+1)+"."}
+ if(m.name)d.name=m.name;save(d)})}
+function isoDay(back){return new Date(Date.parse(today()+"T00:00:00Z")-back*864e5).toISOString().slice(0,10)}
+function home(){var d=load(),used=d.day===today()&&!!d.result,s=getStreak();
+ $("strip").textContent="";$("stats").textContent="";
+ api("/api/board?day="+isoDay(1)).then(function(r){if(r.status===200&&r.body.rows.length){var y=r.body.rows[0];$("strip").textContent="🏆 Shortest yesterday: "+y.length+" characters by "+y.name}});
+ $("streak").textContent=(s.n>0&&(s.last===today()||s.last===yday()))?"🔥 "+s.n+"-day streak":"";
+ $("startBtn").disabled=false;$("startBtn").textContent=used?"See today’s result":"Start";
+ $("hdBtn").disabled=!cleared();$("hdBtn").textContent=cleared()?"Hard mode · 30 seconds":"Hard mode · clear today’s run to unlock";
+ show("home")}
+function begin(m){mode=m||"daily";var d=load();
+ if(mode==="daily"){if(d.day===today()&&d.result)return resume();$("startBtn").disabled=true;
+  return api("/api/start",{}).then(function(r){$("startBtn").disabled=false;
+   if(r.status===200){runId=r.body.run;srvDay=r.body.day;save({day:srvDay,result:"playing"});secs=60;launch()}
+   else if(r.status===409)syncMe().then(resume);
+   else $("stats").textContent="Can’t reach the server right now. Please try again."})}
+ if(mode==="hard"){if(!cleared())return home();secs=30}else secs=Infinity;launch()}
+function launch(){RULES=generateDay(mode==="practice"?"p"+Date.now():today()).rules;sfx.start();stage=0;times=[];startedAt=Date.now();playing=true;open=false;$("pw").value="";face("🔐");show("play");nextStage(true);$("pw").focus()}
+function advance(){if($("next").disabled||!playing)return;if(isFinite(deadline)&&Date.now()>=deadline)return lose("Time ran out on stage "+(stage+1)+".");
+ if(mode!=="daily")return nextStage(false);
+ $("next").disabled=true;
+ api("/api/advance",{run:runId,password:$("pw").value}).then(function(r){if(!playing)return;
+  if(r.status===200){if(r.body.status==="won")srvWin=r.body;nextStage(false)}
+  else if(r.status===409)lose("Time ran out on stage "+(stage+1)+".");
+  else{check(false);$("doneLbl").textContent=r.status===0?"Connection problem. Press Next again.":"The server disagrees. Please report this rule."}})}
+function post(){if(mode!=="daily")return home();var n=$("nick").value.trim()||"anon",d=load();
+ api("/api/name",{run:runId,name:n}).then(function(r){if(r.status!==200){$("winToast").textContent="Couldn’t post. Try again.";return}
+  d.result="posted";d.name=r.body.name;d.pw=d.pw||finalPw;d.ms=d.ms||finalMs;save(d);board(0)})}
+function board(day,page){if(day!==undefined){lbDay=day;lbPage=0}if(page!==undefined)lbPage=page;
+ var d=load(),fin=d.day===today()&&(d.result==="won"||d.result==="posted"||d.result==="lost");if(lbDay<0)lbDay=fin?0:1;
+ var h="";for(var q=0;q<7;q++)h+='<button class="tab'+(q===lbDay?" on":"")+'" data-d="'+q+'">'+dayLabel(q)+(q===0&&!fin?" 🔒":"")+"</button>";$("dayChips").innerHTML=h;
  $("shareBtn").style.display=(lbDay===0&&d.day===today()&&d.pw)?"":"none";
- if(lk){show("board");return}
- var rows=genDay(lbDay),best=rows[0];
- if(lbDay===0&&d.day===today()&&d.pw){var me={n:d.name||"you (not posted)",l:d.pw.length,ms:d.ms,p:d.pw,k:0,me:true};rows.push(me);if(me.l<best.l)best=me}
- rows.forEach(function(r){r.key=lbDay+"|"+r.n+"|"+r.p;if(liked[r.key])r.k++});
- rows.sort(function(a,b){return sortBy==="k"?b.k-a.k||a.l-b.l:a.l-b.l||a.ms-b.ms});rowsNow=rows;
- var pages=Math.ceil(rows.length/10);lbPage=Math.max(0,Math.min(lbPage,pages-1));
- $("lbNote").textContent="🏆 "+dayLabel(lbDay)+"’s shortest: "+best.l+" characters by "+best.n;
+ var lk=lbDay===0&&!fin;$("lbLock").hidden=!lk;$("lbOpen").hidden=lk;if(lk){show("board");return}
  $("tShort").classList.toggle("on",sortBy==="l");$("tLike").classList.toggle("on",sortBy==="k");
- var t0=lbPage*10,hh="";rows.slice(t0,t0+10).forEach(function(r,i){var t=Math.floor(r.ms/60000)+":"+String(Math.floor(r.ms/1000)%60).padStart(2,"0");
-  hh+='<tr class="'+(r.me?"me":"")+'"><td>'+(t0+i+1)+"</td><td>"+esc(r.n)+"</td><td>"+r.l+"</td><td>"+t+'</td><td class="pwd">'+esc(r.p)+'</td><td><button class="fire'+(liked[r.key]?" on":"")+'" data-i="'+(t0+i)+'" aria-label="React with fire">🔥 '+r.k+"</button></td></tr>"});
- $("lbBody").innerHTML=hh;$("pInfo").textContent="Page "+(lbPage+1)+" of "+pages;$("pPrev").disabled=lbPage<=0;$("pNext").disabled=lbPage>=pages-1;show("board")}
+ show("board");$("lbBody").innerHTML='<tr><td colspan="6">Loading…</td></tr>';
+ api("/api/board?day="+isoDay(lbDay)+"&sort="+(sortBy==="k"?"likes":"len")+"&page="+lbPage).then(function(r){
+  if(r.status!==200){$("lbBody").innerHTML='<tr><td colspan="6">'+(r.status===403?"Today’s board is still locked.":"Couldn’t load the leaderboard. Try again.")+"</td></tr>";$("lbNote").textContent="";return}
+  var b=r.body,hh="";rowsNow=b.rows;lbPage=b.page;
+  $("lbNote").textContent=b.total?"🏆 "+b.total+" player"+(b.total>1?"s":"")+" cleared all ten on "+dayLabel(lbDay).toLowerCase()+".":"No clears for this day yet.";
+  b.rows.forEach(function(x,i){var t=Math.floor(x.ms/60000)+":"+String(Math.floor(x.ms/1000)%60).padStart(2,"0");
+   hh+='<tr class="'+(x.mine?"me":"")+'"><td>'+x.rank+"</td><td>"+esc(x.name)+"</td><td>"+x.length+"</td><td>"+t+'</td><td class="pwd">'+esc(x.password)+'</td><td><button class="fire" data-i="'+i+'" aria-label="React with fire">🔥 '+x.likes+"</button></td></tr>"});
+  $("lbBody").innerHTML=hh||'<tr><td colspan="6">Nobody yet. Be the first.</td></tr>';
+  $("pInfo").textContent="Page "+(b.page+1)+" of "+b.pages;$("pPrev").disabled=b.page<=0;$("pNext").disabled=b.page>=b.pages-1})}
+function share(){var d=load(),s=getStreak(),txt="Passrule #"+dayNo()+"\n"+gridOf(d.st||[],60)+"\n10/10 cleared · "+d.pw.length+" characters"+(s.n>1?"\n🔥 "+s.n+"-day streak":"")+"\n"+location.origin;
+ var done=function(){$("boardToast").textContent="Copied. Paste it anywhere."};
+ try{navigator.clipboard.writeText(txt).then(done,function(){$("boardToast").textContent=txt})}catch(e){$("boardToast").textContent=txt}}
 function load(){try{return JSON.parse(localStorage.getItem(K))||{}}catch(e){return{}}}
 function save(o){try{localStorage.setItem(K,JSON.stringify(o))}catch(e){}}
-function today(){return new Date().toISOString().slice(0,10)}
 function yday(){return new Date(Date.now()-864e5).toISOString().slice(0,10)}
 function dayNo(){return Math.floor((Date.now()-Date.UTC(2026,11,1))/864e5)+1}
 function getStreak(){try{return JSON.parse(localStorage.getItem(K2))||{n:0,last:""}}catch(e){return{n:0,last:""}}}
@@ -320,18 +359,7 @@ function face(e,ms){$("mascot").textContent=e;clearTimeout(mt);if(ms)mt=setTimeo
 function show(id){document.querySelectorAll(".screen").forEach(function(s){s.classList.remove("on")});$(id).classList.add("on");var u=load().day===today();document.querySelector('[data-go="board"]').textContent=u?"Leaderboard":"Leaderboard 🔒";$("lbLink").textContent=u?"See today’s leaderboard":"Leaderboard 🔒 unlocks after today’s run";$("nav").classList.toggle("lock",id==="play"&&mode==="daily"&&playing);if(id!=="play"){clearInterval(timer);playing=false}window.scrollTo(0,0)}
 function gridOf(t,base){return t.map(function(x){var r=x/1000/base;return r<.34?"🟩":r<.67?"🟨":"🟧"}).join("")}
 
-function home(){var d=load(),used=d.day===today(),s=getStreak(),base=1900+(Math.abs(dayNo())*53)%700;
- var y=genDay(1)[0];$("strip").textContent="🏆 Shortest yesterday: "+y.l+" characters by "+y.n;
- $("stats").textContent=base.toLocaleString()+" played today · "+Math.round(base*.14).toLocaleString()+" cleared all ten";
- $("streak").textContent=(s.n>0&&(s.last===today()||s.last===yday()))?"🔥 "+s.n+"-day streak":"";
- $("startBtn").textContent=used?"See today’s result":"Start";
- $("hdBtn").disabled=!cleared();$("hdBtn").textContent=cleared()?"Hard mode · 30 seconds":"Hard mode · clear today’s run to unlock";
- show("home")}
 function resume(){var d=load();if(d.result==="won"||d.result==="posted")return board(0);over(d.result==="lost"?d.reason:"You left mid-run, so today’s attempt is used.",d.rule,true)}
-function begin(m){mode=m||"daily";var d=load();
- if(mode==="daily"){if(d.day===today())return resume();save({day:today(),result:"playing"});secs=60}
- else if(mode==="hard"){if(!cleared())return home();secs=30}else secs=Infinity;
- RULES=generateDay(mode==="practice"?"p"+Date.now():today()).rules;sfx.start();stage=0;times=[];startedAt=Date.now();playing=true;open=false;$("pw").value="";face("🔐");show("play");nextStage(true);$("pw").focus()}
 function nextStage(first){var now=Date.now();
  if(!first){times.push(now-stageAt);stage++;if(stage<RULES.length){sfx.stage(stage);buzz(20);face("🥳",900)}}
  stageAt=now;if(stage>=RULES.length)return win();
@@ -358,28 +386,22 @@ function check(rebuild){var p=$("pw").value,all=true,ul=$("rules");
  $("lenLbl").textContent=Array.from(p).length+" characters ("+p.length+" counted)";
  $("doneLbl").textContent=pass+"/"+items.length+" rules met";
  $("next").disabled=!all;$("next").textContent=stage===RULES.length-1?"Finish":"Next stage";renderHL(p)}
-function advance(){if($("next").disabled||!playing)return;if(isFinite(deadline)&&Date.now()>=deadline)return lose("Time ran out on stage "+(stage+1)+".");nextStage(false)}
 function lose(msg){clearInterval(timer);playing=false;sfx.fail();buzz([80,40,80]);face("😵");var r=stage;msg+=" "+RULES[r].t;
  if(mode==="daily")save({day:today(),result:"lost",reason:msg,rule:r});over(msg,r,mode==="daily")}
 function over(msg,rule,daily){$("overTitle").textContent=daily?"Time’s up":(mode==="hard"?"Hard mode: out of time":"Run ended");
  $("overMsg").textContent=msg;$("failStat").textContent=rule>=0&&rule<10?FAIL[rule]+"% of players get stuck on stage "+(rule+1)+" too.":"";
  $("lockInfo").style.display=daily?"":"none";$("retry").style.display=daily?"none":"";show("over");if(daily)cd()}
 function cd(){var el=$("countdown");function u(){var n=new Date(),m=new Date(Date.UTC(n.getUTCFullYear(),n.getUTCMonth(),n.getUTCDate()+1));var s=Math.max(0,Math.floor((m-n)/1000)),p=function(x){return String(x).padStart(2,"0")};el.textContent=p(Math.floor(s/3600))+":"+p(Math.floor(s%3600/60))+":"+p(s%60)}u();clearInterval(cdT);cdT=setInterval(u,1000)}
-function win(){clearInterval(timer);playing=false;finalPw=$("pw").value;finalMs=Date.now()-startedAt;
+function win(){clearInterval(timer);playing=false;finalPw=$("pw").value;finalMs=Date.now()-startedAt;if(mode==="daily"&&srvWin){times=srvWin.stageTimes;finalMs=srvWin.totalMs;srvWin=null}
  sfx.win();buzz([30,30,60]);face("🥳");
  if(mode==="daily"){save({day:today(),result:"won",pw:finalPw,ms:finalMs,st:times});bump()}
  var len=finalPw.length,pct=Math.max(3,Math.min(99,Math.round(100-(len-10)*3.5))),mx=Math.max.apply(null,times);
  $("winLen").textContent=len;$("winPw").textContent=finalPw;
- $("winPct").textContent=mode==="daily"?"characters · shorter than "+pct+"% of players today":"characters · not ranked";
+ $("winPct").textContent=mode==="daily"?"characters":"characters · not ranked";
  $("chart").innerHTML=times.map(function(t,i){return'<div title="Stage '+(i+1)+': '+(t/1000).toFixed(1)+'s"><i style="height:'+Math.max(6,Math.round(t/mx*70))+'px"></i><span>'+(i+1)+"</span></div>"}).join("");
  $("grid").textContent=gridOf(times,isFinite(secs)?secs:60);
  $("nick").style.display=mode==="daily"?"":"none";$("saveBtn").textContent=mode==="daily"?"Post to leaderboard":"Back home";
  show("win");if(mode==="daily")$("nick").focus()}
-function post(){if(mode!=="daily")return home();var n=$("nick").value.trim()||"anon",d=load();d.result="posted";d.name=n;d.pw=d.pw||finalPw;d.ms=d.ms||finalMs;save(d);board(0)}
-function share(){var d=load(),ls=genDay(0).map(function(b){return b.l}).concat([d.pw.length]).sort(function(a,b){return a-b}),rank=ls.indexOf(d.pw.length)+1,s=getStreak();
- var txt="Passrule #"+dayNo()+"\n"+gridOf(d.st||[],60)+"\n10/10 cleared · "+d.pw.length+" characters · rank "+rank+" of "+ls.length+(s.n>1?"\n🔥 "+s.n+"-day streak":"")+"\npassrule.io";
- var done=function(){$("boardToast").textContent="Copied. Paste it anywhere."};
- try{navigator.clipboard.writeText(txt).then(done,function(){$("boardToast").textContent=txt})}catch(e){$("boardToast").textContent=txt}}
 function royale(){var A=["🦊","🐙","🦄","🐸","🐧","🦉","🐝","🦖","🐳","🦋","🐼","🐯","🦀","🐢","🦔","🐰"],dead=[3,7,10,12];
  $("roGrid").innerHTML=A.map(function(a,i){return'<span class="'+(dead.indexOf(i)>-1?"dead":"")+'">'+a+"</span>"}).join("");
  var n=new Date(),m=30-n.getMinutes()%30;$("roCd").textContent="Next match in "+m+" min";show("royale")}
@@ -402,7 +424,7 @@ $("lbLink").onclick=function(){board()};$("lbLink2").onclick=function(){board(0)
 $("tShort").onclick=function(){sortBy="l";board(lbDay)};$("tLike").onclick=function(){sortBy="k";board(lbDay)};
 $("pPrev").onclick=function(){board(undefined,lbPage-1)};$("pNext").onclick=function(){board(undefined,lbPage+1)};
 $("dayChips").addEventListener("click",function(e){var b=e.target.closest("[data-d]");if(b)board(+b.getAttribute("data-d"))});
-$("lbBody").addEventListener("click",function(e){var b=e.target.closest(".fire");if(!b)return;var r=rowsNow[+b.getAttribute("data-i")];if(!liked[r.key]){liked[r.key]=true;sfx.like();board()}});
+$("lbBody").addEventListener("click",function(e){var b=e.target.closest(".fire");if(!b)return;var r=rowsNow[+b.getAttribute("data-i")];if(!r||r.mine)return;api("/api/like",{run:r.id}).then(function(x){if(x.status===200){sfx.like();b.textContent="🔥 "+x.body.likes;b.classList.add("on")}})});
 $("shareBtn").onclick=share;$("lockPlay").onclick=function(){begin("daily")};
 $("backBtn").onclick=home;
 $("waitBtn").onclick=function(){$("waitBtn").textContent="You’re on the list (prototype)";$("waitBtn").disabled=true};
@@ -415,6 +437,7 @@ function devRun(){var ok=0,tot=0,mx=0,n=365;for(var i=0;i<n;i++){var b=generateD
 $("devLink").onclick=devOpen;$("devDay").onchange=devShow;$("devRun").onclick=devRun;$("devBack").onclick=home;
 RULES=generateDay(today()).rules;
 home();
+syncMe().then(function(){if($("home").classList.contains("on")){RULES=generateDay(today()).rules;home()}});
 })();
 </script>
 </body>
